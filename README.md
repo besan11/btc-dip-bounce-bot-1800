@@ -33,6 +33,8 @@ Dev window: 1 Dec 2026 18:00Z – 2 Dec 2026 18:00Z (1,440 bars). BTC $58,778 �
 
 Both windows positive with the same frozen parameters. A 120-window block-bootstrap stress test of the dev window's returns gives median +$7.36, 74/120 windows positive, worst −$45.98, max drawdown under 5% in the stress set — well inside the 25% guardrail.
 
+Measured round-trip cost on the dev window's two fills is ~34 bps all-in: fees $0.80 (8 bps) + slippage 4 bps + impact ~22 bps — the $1,000 buy filled +13.4 bps above its fill-bar open and the sell −12.7 bps below its fill-bar open. The earlier ~26 bps planning figure underestimated the impact; ~34 bps is the measured number.
+
 ## Honest limits
 
 The edge is one big swing per window: a dip-and-rally or a sustained momentum run. In a choppy regime the bot is roughly break-even; in a window with no deep dip and no momentum burst it only makes its small $100 insurance trade. The dev number is a good-regime read, not a promise for the unseen race window — the race is decided by the race window alone.

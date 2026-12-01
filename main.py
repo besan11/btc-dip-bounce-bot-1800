@@ -26,6 +26,16 @@ Strategy (causal: every decision uses only bars already closed):
   flattened by the harness at the close, so the worst case is a
   couple of dollars on a flat window.
 
+  Order sizing: every buy is clamped to the cash actually on hand and
+  skipped entirely when even the $1 minimum notional does not fit.
+  The harness rejects a buy above the cash left (insufficient_cash)
+  and a buy below $1 (below_min_notional), and a rejected order still
+  burns its client id for the run, so an unclamped lot risks missing
+  the signal bar it was decided on. On the dev window this changes
+  nothing: the main leg is exactly the cash and the $100 insurance
+  lot is far below it; the clamp only bites when the cash on hand is
+  smaller than the intended lot.
+
 Why these numbers (measured on the published dev window, 1 Dec 18:00Z
 to 2 Dec 18:00Z, with an exact integer replica of the harness fill
 model, then checked on the previous race's dev window as well):
@@ -36,10 +46,15 @@ model, then checked on the previous race's dev window as well):
     positive 30-bar forward returns (+10..+14 bps mean); dip-buying a
     falling price without a bounce is negative, so the dip leg waits
     for the +10 bps bounce confirmation.
-  - A full-size round trip costs ~26 bps (4+4 fee, 2+2 slippage,
-    ~16 bps impact at this window's ~$0.96M median depth), so every
-    entry needs a move bigger than that; the 400 bps take-profit and
-    the 720-bar hold let one swing pay for the trip.
+  - A full-size round trip costs ~34 bps, measured on the dev
+    window's two fills: the $1,000 buy filled +13.4 bps above its
+    fill-bar open and the sell -12.7 bps below its fill-bar open
+    (8 bps fees + 4 bps slippage + ~22 bps impact at the ~$0.88M /
+    ~$0.94M depth the two fills met). The earlier ~26 bps planning
+    figure underestimated the impact; the measured figure is the
+    honest one. Either way every entry needs a move bigger than
+    that; the 400 bps take-profit and the 720-bar hold let one
+    swing pay for the trip.
   - The 240-bar cooldown and the 100 bps trailing stop were kept from
     the earlier validated build: on the previous race's dev window
     the same rules printed +$37.97 (2 trades, 0.84% max drawdown),
@@ -87,6 +102,9 @@ INSURANCE_MOMENTUM_BPS = 20
 INSURANCE_NOTIONAL = 100_000_000  # $100 in quote units (USDC, 6 decimals)
 
 MAX_SLIPPAGE_BPS = 300
+
+# Smallest buy the harness accepts (fees.min_notional_quote_units: $1).
+MIN_NOTIONAL_QUOTE_UNITS = 1_000_000
 
 
 def bps_change(new, old):
@@ -179,30 +197,47 @@ class Bot:
             if (dip <= -DIP_BPS and bounce >= BOUNCE_BPS) or (
                 momentum >= MOMENTUM_BPS
             ):
-                return [self._buy_order(self.cash, seq)]
+                order = self._buy_order(self.cash, seq)
+                return [order] if order is not None else []
 
         # Insurance: guarantee at least one trade for the guardrails.
         if self.buys_filled == 0:
             if scored_seq >= INSURANCE_FORCE:
-                return [self._buy_order(INSURANCE_NOTIONAL, seq)]
+                order = self._buy_order(INSURANCE_NOTIONAL, seq)
+                return [order] if order is not None else []
             if scored_seq >= INSURANCE_START and len(self.closes) > MOMENTUM_LOOKBACK:
                 momentum = bps_change(
                     close, self.closes[-MOMENTUM_LOOKBACK - 1]
                 )
                 if momentum >= INSURANCE_MOMENTUM_BPS:
-                    return [self._buy_order(INSURANCE_NOTIONAL, seq)]
+                    order = self._buy_order(INSURANCE_NOTIONAL, seq)
+                    return [order] if order is not None else []
 
         return []
 
     def _buy_order(self, notional, seq):
+        """Build a buy clamped to the cash on hand, or None to skip it.
+
+        Never send a notional the account cannot cover: shrink the lot
+        to the cash available, and send nothing at all when even the
+        $1 minimum notional does not fit. A buy above the cash left is
+        rejected (insufficient_cash) and a sub-$1 buy is rejected
+        (below_min_notional); either way the client id is burned and
+        the signal bar is missed, so the guard lives here, in the one
+        place every buy is built. The client id is only spent when an
+        order is actually built, never for a skipped lot.
+        """
+        amount = min(notional, self.cash)
+        if amount < MIN_NOTIONAL_QUOTE_UNITS:
+            return None
         self.buy_n += 1
         client_id = "b-%d" % self.buy_n
-        self.pending[client_id] = ("buy", notional, seq)
+        self.pending[client_id] = ("buy", amount, seq)
         return {
             "side": "buy",
             "client_id": client_id,
             "symbol": SYMBOL,
-            "notional_quote_units": str(notional),
+            "notional_quote_units": str(amount),
             "max_slippage_bps": MAX_SLIPPAGE_BPS,
         }
 
